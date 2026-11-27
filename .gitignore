@@ -1,2 +1,6 @@
 .DS_Store
 ~$*
+slurm-setup/slurm-stubs.so
+slurm-setup/taskprolog.sh
+slurm-setup/*.txt
+slurm-setup/stubs.c
