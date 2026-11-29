@@ -1,4 +1,14 @@
+# macOS and Office temporary files
 .DS_Store
 ~$*
+
 # Session videos: keep out of the repo learners clone
 *.mp4
+
+# Local review material (annotated PDF, live-run screenshots)
+*.pdf
+screenshots/
+
+# Jupyter and Python leftovers
+.ipynb_checkpoints/
+__pycache__/

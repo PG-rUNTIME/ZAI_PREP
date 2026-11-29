@@ -1,6 +1,13 @@
 # Session 1.2: From open terminals to batch jobs
 **Technical session 1.2 of the GPU SLM Workshop. Linux and Slurm, run from your terminal.**
 
+> **Three ways to follow this session, all with the same tested commands:**
+> - **This README:** copy and paste each block into a terminal.
+> - **[`COMMANDS.md`](COMMANDS.md):** the same commands with a one-line explanation of each.
+> - **A notebook:** [`Session_1.2_Terminal_Commands.ipynb`](Session_1.2_Terminal_Commands.ipynb) or [`Session_1.2_Batch_Jobs.ipynb`](Session_1.2_Batch_Jobs.ipynb) (identical), run cell by cell.
+
+**Contents:** [Before you start](#before-you-start) · [How to use this guide](#how-to-use-this-guide) · [Start over](#start-over-only-if-you-want-a-clean-slate) · [Step 1](#step-1-get-the-files-and-install-the-python-packages) · [Step 2](#step-2-start-the-scheduler-slurm) · [Step 3](#step-3-look-at-the-machine-and-the-partitions) · [Linux warm up](#linux-warm-up-find-your-way-around) · [Step 4](#step-4-the-old-way-running-in-the-open) · [Step 5](#step-5-a-quick-test-through-the-scheduler-with-srun) · [Step 6](#step-6-write-a-job-script) · [Step 7](#step-7-submit-the-job-with-sbatch) · [Step 8](#step-8-watch-the-queue-and-read-the-log) · [Step 9](#step-9-your-teams-job-the-session-output) · [Step 10](#step-10-job-arrays-many-runs-from-one-script) · [Step 11](#step-11-dependencies-b-starts-only-after-a-succeeds) · [Step 12](#step-12-checkpoint-show-the-instructor) · [Step 13](#step-13-stop-a-job-with-scancel) · [If something goes wrong](#if-something-goes-wrong)
+
 ## Overview
 Until now, training runs lived in an open terminal or notebook. Close the tab or lose the connection and the run is gone. **Slurm** is the scheduler that fixes this: you describe what a job needs, hand it over, and it runs on its own and keeps a log you can read later.
 
@@ -41,15 +48,20 @@ source .venv/bin/activate
 ---
 
 ## Start over (only if you want a clean slate)
-Use this only if you ran this session before and want to begin again from nothing, for example to rehearse. It stops your jobs and Slurm, then **permanently deletes** the lab folder `~/slurm-lab` (its logs, its results and any of your own files in it) and Slurm's settings and job history in `~/slurm-state`. It keeps the Slurm programs in `~/slurm-env`, so Step 2 stays quick. Copy out anything you want to keep first, then run this block, then Step 1 and Step 2.
+Use this only if you ran this session before and want to begin again from nothing, for example to rehearse. It stops your jobs and Slurm, then **permanently deletes** the lab folder `~/slurm-lab` (its logs, its results and any of your own files in it) and Slurm's settings and job history in `~/slurm-state`. It keeps the Slurm programs in `~/slurm-env`, so Step 2 stays quick. Copy out anything you want to keep first. Then change `CONFIRM=no` to `CONFIRM=yes` (it does nothing otherwise, so it is safe to run by accident), run this block, then Step 1 and Step 2.
 
 **After a server restart, do not use this.** Just run Step 1 and Step 2 again: they keep your work.
 
 ```bash
-scancel --me 2>/dev/null; pkill -x slurmctld; pkill -x slurmd   # stop your jobs and Slurm
-cd ~
-rm -rf ~/slurm-lab ~/slurm-state
-echo "Clean slate. Now run Step 1 and Step 2."
+CONFIRM=no   # EDIT: change to yes to really delete your lab folder, logs and job history
+if [ "$CONFIRM" = yes ]; then
+  scancel --me 2>/dev/null; pkill -x slurmctld; pkill -x slurmd   # stop your jobs and Slurm
+  cd ~
+  rm -rf ~/slurm-lab ~/slurm-state
+  echo "Clean slate. Now run Step 1 and Step 2."
+else
+  echo "Nothing deleted. To start over, change CONFIRM=no to CONFIRM=yes and run this again."
+fi
 ```
 
 ## Step 1: Get the files and install the Python packages
@@ -450,57 +462,10 @@ squeue --me
 
 **What you should see:** `Submitted batch job` and a number, the queue showing `mistake` (waiting or running), then `Canblocked every job named mistake`, and a final queue that no longer lists it.
 
-## Step 14: Leave a job running overnight
-The workshop programme asks every team to keep a job running overnight. Facilitators review it at **08:30 on Day 2** and ask three questions: did it run, did it restart if it stopped, and did it keep the GPU busy?
-
-This block creates and submits `overnight.sh`. It asks for up to 8 hours on the `gpu` partition and keeps training in rounds for about 7 hours, writing a line to the log every epoch, so the log shows exactly what happened. **Run it last:** it holds your one GPU slice until it finishes, so jobs you submit afterwards will wait. You can stop it any time with `scancel --name=overnight` (Step 13).
-
-**Before you leave:** ask your instructor whether your ZAI Notebooks server will stay up overnight. Slurm runs inside your server, so if the server stops (it stops after 60 minutes idle, or if it is restarted), the job stops with it.
-
-```bash
-cat > overnight.sh <<'EOF'
-#!/bin/bash
-#SBATCH --job-name=overnight
-#SBATCH --partition=gpu
-#SBATCH --gres=gpu:1
-#SBATCH --cpus-per-task=2
-#SBATCH --mem=6G
-#SBATCH --time=08:00:00
-#SBATCH --output=logs/%x_%j.out
-
-END=$((SECONDS + 25200))   # keep training for about 7 hours
-while [ $SECONDS -lt $END ]; do
-  echo "Round started at $(date)"
-  python train.py --epochs 20 --samples 8000 --out results/overnight
-done
-echo "Finished at $(date)"
-EOF
-rm -f logs/overnight_*.out results/overnight/score_*.txt   # clear an earlier overnight run
-sbatch overnight.sh
-squeue --me
-```
-
-**What you should see:** `Submitted batch job` and a number, then the queue showing `overnight` running (`R`), or waiting (`PD`) if another job still holds your GPU slice. Leave it. It will keep writing to its log until it finishes.
-
-**Morning check (Day 2, 08:30).** Run this block to answer the facilitators' three questions: is the job still running or `COMPLETED`, how many rounds did it finish, and what was the newest line it wrote?
-
-```bash
-squeue --me
-echo "Rounds started: $(grep -c 'Round started' logs/overnight_*.out)"
-echo "Epochs logged:  $(grep -c '^epoch' logs/overnight_*.out)"
-echo "--- Newest lines ---"
-tail -n 4 logs/overnight_*.out
-echo "--- GPU right now ---"
-nvidia-smi | grep -m1 "MiB / "   # memory in use on your GPU slice
-nvidia-smi | grep python || echo "No program on the GPU right now (normal for a few seconds between rounds)"
-```
-
-**What you should see (in the morning):** the queue (empty if the job finished, or showing `overnight` if it is still running), the number of rounds started, the number of epochs logged, the newest lines of the log, and the GPU right now: the memory in use on your slice and the `python` training program using it (for a few seconds between rounds it can show no program, which is normal). Rounds and epochs that keep growing mean the job ran and kept the GPU busy.
-
 ## What happens to my job if I close the terminal?
 | How the job was started | After you close the terminal or lose the connection |
 |---|---|
-| `sbatch` (Steps 7, 9, 10, 11, 14) | Keeps running while your server is up. The scheduler owns it, and the log is in `logs/`. |
+| `sbatch` (Steps 7, 9, 10, 11) | Keeps running while your server is up. The scheduler owns it, and the log is in `logs/`. |
 | `srun` (Step 5) | Stops. It is attached to your session. |
 | Plain `python train.py` (Step 4) | Stops. |
 | Your server stops (60 minutes idle) or restarts | Everything stops, jobs included, because Slurm runs inside your server. Run Steps 1 and 2 again and resubmit. |
@@ -515,3 +480,23 @@ nvidia-smi | grep python || echo "No program on the GPU right now (normal for a 
 | `scancel ID` | stop a job |
 
 Also remember: `sinfo` lists partitions, `--partition` and `--gres=gpu:1` choose where and what, `--array` runs many tasks, and `--dependency=afterok` chains jobs.
+
+## If something goes wrong
+| What you see | What to do |
+|---|---|
+| `GPU visible: False` (Step 1) | Your server has no GPU. Stop it and start a new one with **GPU · 18 GB**. |
+| `0 GPU(s)` (Step 2) or `invalid partition specified: gpu` | Same cause: a CPU-only server. Start a new one with **GPU · 18 GB**, then run Steps 1 and 2. |
+| `sbatch: command not found` | Slurm is not running (the server probably restarted). Run Step 2 again. |
+| A job stays `PD` | Another job holds your GPU slice. Wait, or stop it with `scancel`. |
+| `Memory specification can not be satisfied` | You asked for more memory than the server has. Use less, for example `--mem=4G`. |
+| Everything stopped after a break | The server stopped after 60 minutes idle. Run Steps 1 and 2 again and resubmit. |
+
+## Files in this repository
+| File | What it is |
+|---|---|
+| `README.md` | This guide: every step as copy and paste commands. |
+| `COMMANDS.md` | The same commands, each with a one-line explanation, plus a cheat sheet. |
+| `Session_1.2_Terminal_Commands.ipynb`, `Session_1.2_Batch_Jobs.ipynb` | The same steps as notebooks (identical), run cell by cell. |
+| `train.py` | The training program: fine tunes BERT Tiny and writes a score. |
+| `INSTRUCTOR_GUIDE.md` | Timing, talking points and fixes for the facilitators. |
+| `Session_1.2_Kickstart.pptx` | Three kickstart slides for the start of the session. |
