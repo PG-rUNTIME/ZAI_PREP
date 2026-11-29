@@ -1,2 +1,4 @@
 .DS_Store
 ~$*
+# Session videos: keep out of the repo learners clone
+*.mp4

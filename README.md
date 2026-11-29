@@ -40,6 +40,18 @@ source .venv/bin/activate
 
 ---
 
+## Start over (only if you want a clean slate)
+Use this only if you ran this session before and want to begin again from nothing, for example to rehearse. It stops your jobs and Slurm, then **permanently deletes** the lab folder `~/slurm-lab` (its logs, its results and any of your own files in it) and Slurm's settings and job history in `~/slurm-state`. It keeps the Slurm programs in `~/slurm-env`, so Step 2 stays quick. Copy out anything you want to keep first, then run this block, then Step 1 and Step 2.
+
+**After a server restart, do not use this.** Just run Step 1 and Step 2 again: they keep your work.
+
+```bash
+scancel --me 2>/dev/null; pkill -x slurmctld; pkill -x slurmd   # stop your jobs and Slurm
+cd ~
+rm -rf ~/slurm-lab ~/slurm-state
+echo "Clean slate. Now run Step 1 and Step 2."
+```
+
 ## Step 1: Get the files and install the Python packages
 This block:
 - downloads the course files into `~/slurm-lab` (they include the training program `train.py`),
@@ -68,9 +80,9 @@ echo "Step 1 complete in $(pwd)"
 **What you should see:** a few lines of installer messages, then the last two lines: `PyTorch ... | GPU visible: True` and `Step 1 complete`. If it says `GPU visible: False`, your server was started without the GPU option. Stop it and start a new one with **GPU · 18 GB**.
 
 ## Step 2: Start the scheduler (Slurm)
-On a large cluster, administrators run Slurm for everyone. Here, each of you gets your own small cluster: **one node (your server) with one GPU slice, and two partitions, `gpu` and `cpu`**. Everything you type from Step 3 onwards is exactly what you would type on a big cluster.
+On a large cluster, administrators run Slurm for everyone. Here, each of you gets your own small cluster: **one node (your server), set up to match what your server actually has**. On the workshop server (GPU · 18 GB) that is 2 CPUs, 12 GB of memory, one GPU slice, and two partitions, `gpu` and `cpu`. Everything you type from Step 3 onwards is exactly what you would type on a big cluster.
 
-This block installs Slurm into your home folder the first time (about a minute), then starts it. You do not need to understand what is inside it. When it finishes you should see a small table with **`gpu*`** and **`cpu`**, both **`idle`**.
+This block installs Slurm into your home folder the first time (about a minute), then starts it. You do not need to understand what is inside it. When it finishes you should see a line such as `This server: 2 CPUs, 12288 MB memory, 1 GPU(s)`, then a small table with **`gpu*`** and **`cpu`**, both **`idle`**.
 
 **If your server restarts** (servers stop after 60 minutes idle): run Step 1 and Step 2 again before anything else. Both are quick the second time. In a terminal, `bash ~/slurm-state/start-slurm.sh` restarts Slurm.
 
@@ -98,9 +110,31 @@ if [ ! -f $P ]; then
   gcc -shared -fPIC -o $P $ST/stubs.c
 fi
 
-# 3. Settings: one node (this server) with 2 CPUs, 12 GB and 1 GPU; partitions gpu (default) and cpu
+# 3. Measure this server: the CPUs, memory and GPUs it was given (not the whole host machine)
+CPUS=$(nproc); Q=""
+if [ -f /sys/fs/cgroup/cpu.max ]; then read Q PER < /sys/fs/cgroup/cpu.max
+elif [ -f /sys/fs/cgroup/cpu/cpu.cfs_quota_us ]; then Q=$(cat /sys/fs/cgroup/cpu/cpu.cfs_quota_us); PER=$(cat /sys/fs/cgroup/cpu/cpu.cfs_period_us); fi
+if [ "$Q" -gt 0 ] 2>/dev/null; then L=$(( (Q + PER - 1) / PER )); [ $L -lt $CPUS ] && CPUS=$L; fi
+MEM=$(awk '/^MemTotal/{print int($2/1024)}' /proc/meminfo)
+for f in /sys/fs/cgroup/memory.max /sys/fs/cgroup/memory/memory.limit_in_bytes; do
+  V=$(cat $f 2>/dev/null); if [ "$V" -gt 0 ] 2>/dev/null && [ $((V / 1048576)) -lt $MEM ]; then MEM=$((V / 1048576)); break; fi
+done
+DEVS=$(ls /dev/nvidia[0-9]* 2>/dev/null)   # GPU device files: the number depends on which card your slice is on
+GPUS=0; nvidia-smi -L > /dev/null 2>&1 && GPUS=$(echo "$DEVS" | grep -c nvidia)
+
+# 4. Settings: one node (this server) with what was measured.
+#    With a GPU: partitions gpu (default) and cpu. Without a GPU: only the cpu partition.
 mkdir -p $ST/ctld $ST/d $S/sbin
 ln -sf $S/bin/slurmstepd $S/sbin/slurmstepd
+if [ "$GPUS" -gt 0 ]; then
+  GRES="Gres=gpu:$GPUS"; : > $S/gres.conf
+  for d in $DEVS; do echo "Name=gpu File=$d" >> $S/gres.conf; done
+  PARTS="PartitionName=gpu Nodes=ALL Default=YES MaxTime=INFINITE State=UP
+PartitionName=cpu Nodes=ALL MaxTime=INFINITE State=UP"
+else
+  GRES=""; : > $S/gres.conf
+  PARTS="PartitionName=cpu Nodes=ALL Default=YES MaxTime=INFINITE State=UP"
+fi
 cat > $S/slurm.conf <<CONF
 ClusterName=zai
 SlurmctldHost=$H
@@ -128,32 +162,32 @@ JobCompLoc=$ST/jobcomp.log
 AccountingStorageType=accounting_storage/none
 JobAcctGatherType=jobacct_gather/none
 GresTypes=gpu
-NodeName=$H CPUs=2 RealMemory=12288 Gres=gpu:1 State=UNKNOWN
-PartitionName=gpu Nodes=ALL Default=YES MaxTime=INFINITE State=UP
-PartitionName=cpu Nodes=ALL MaxTime=INFINITE State=UP
+NodeName=$H CPUs=$CPUS RealMemory=$MEM $GRES State=UNKNOWN
+$PARTS
 CONF
-echo "Name=gpu File=/dev/nvidia0" > $S/gres.conf
 echo "CgroupPlugin=cgroup/v1" > $S/cgroup.conf
 printf '#!/bin/bash\necho "unset LD_PRELOAD"\n' > $ST/taskprolog.sh; chmod +x $ST/taskprolog.sh
 
-# 4. Make sbatch, srun, squeue and the rest available in every terminal and notebook cell
+# 5. Make sbatch, srun, squeue and the rest available in every terminal and notebook cell
 for c in sbatch srun squeue sinfo sacct scancel scontrol salloc; do
   rm -f /opt/conda/bin/$c
   printf '#!/bin/bash\nLD_PRELOAD=%s exec %s/bin/%s "$@"\n' $P $S $c > /opt/conda/bin/$c
   chmod +x /opt/conda/bin/$c
 done
 
-# 5. Start (or restart) the controller and the node, then show the partitions
+# 6. Start (or restart) the controller and the node, then show what was found
 pkill -x slurmctld; pkill -x slurmd; sleep 1; rm -f $ST/*.pid
 LD_PRELOAD=$P $S/bin/slurmctld; sleep 2
 LD_PRELOAD=$P $S/bin/slurmd; sleep 3
 scontrol update nodename=$H state=resume 2>/dev/null
+echo "This server: $CPUS CPUs, $MEM MB memory, $GPUS GPU(s)"
+[ "$GPUS" -eq 0 ] && echo "No GPU on this server: only the cpu partition exists. Steps that use the gpu partition need a GPU server."
 sinfo
 SCRIPT
 bash ~/slurm-state/start-slurm.sh
 ```
 
-**What you should see:** a small table listing two partitions, `gpu*` and `cpu`, both with state `idle`. The `*` marks the default partition. If the table does not appear, run this block again.
+**What you should see:** first a line such as `This server: 2 CPUs, 12288 MB memory, 1 GPU(s)`, which is what the block measured on your server. Then a small table listing two partitions, `gpu*` and `cpu`, both with state `idle`. The `*` marks the default partition. **If it says `0 GPU(s)`** and lists only `cpu*`, your server has no GPU, and every step that uses the `gpu` partition will fail with `invalid partition specified: gpu`. Stop the server and start a new one with **GPU · 18 GB**. If the table does not appear, run this block again.
 
 ## Step 3: Look at the machine and the partitions
 `nvidia-smi -L` lists the GPU you can see: a slice (`MIG 1g.18gb`) of an NVIDIA H200.
@@ -248,6 +282,7 @@ cat job.sh
 `sbatch` hands the script to the scheduler and **returns straight away**. The job now runs without you: you could close this tab and it would carry on. You should see `Submitted batch job` followed by a number, which is your **job ID**.
 
 ```bash
+rm -f logs/myjob_*.out   # clear logs from earlier runs
 sbatch job.sh
 ```
 
@@ -300,6 +335,7 @@ echo "Finished at \$(date)"
 EOF
 cat team.sh
 echo "------------------------------"
+rm -f logs/team-${TEAM}_*.out   # clear logs from earlier runs
 sbatch team.sh
 squeue --me
 echo "Waiting for the team job to finish..."
@@ -334,7 +370,7 @@ LR=${RATES[$SLURM_ARRAY_TASK_ID]}
 echo "Task $SLURM_ARRAY_TASK_ID uses lr=$LR"
 python train.py --lr $LR --epochs 3 --samples 2000 --out results/sweep
 EOF
-rm -f results/sweep/score_*.txt
+rm -f results/sweep/score_*.txt logs/sweep_*.out   # clear results and logs from earlier runs
 sbatch sweep.sh
 sleep 8
 squeue --me
@@ -364,7 +400,7 @@ load_dataset("cornell-movie-review-data/rotten_tomatoes")
 AutoTokenizer.from_pretrained("google/bert_uncased_L-2_H-128_A-2")
 print("data and model ready")
 EOF
-rm -f results/pipe/score_*.txt
+rm -f results/pipe/score_*.txt logs/prep_*.out logs/train_*.out logs/report_*.out   # clear results and logs from earlier runs
 A=$(sbatch --parsable --job-name=prep   --partition=cpu --cpus-per-task=1 --mem=2G --output=logs/%x_%j.out --wrap="python prep.py")
 B=$(sbatch --parsable --job-name=train  --partition=gpu --gres=gpu:1 --cpus-per-task=2 --mem=6G --output=logs/%x_%j.out --dependency=afterok:$A --wrap="python train.py --epochs 3 --samples 2000 --out results/pipe")
 C=$(sbatch --parsable --job-name=report --partition=cpu --cpus-per-task=1 --mem=1G --output=logs/%x_%j.out --dependency=afterok:$B --wrap="cat results/pipe/score_*.txt")
@@ -403,6 +439,7 @@ ls logs/
 Sometimes you need to stop a job: wrong settings, or it is taking too long. This block submits a job that would just wait for 5 minutes, shows it in the queue, then cancels it by name. To stop a single job, use its number instead: `scancel JOBID`.
 
 ```bash
+rm -f logs/mistake_*.out   # clear logs from earlier runs
 sbatch --job-name=mistake --partition=cpu --cpus-per-task=1 --mem=1G --output=logs/%x_%j.out --wrap="sleep 300"
 sleep 3
 squeue --me
@@ -438,6 +475,7 @@ while [ $SECONDS -lt $END ]; do
 done
 echo "Finished at $(date)"
 EOF
+rm -f logs/overnight_*.out results/overnight/score_*.txt   # clear an earlier overnight run
 sbatch overnight.sh
 squeue --me
 ```
@@ -452,10 +490,12 @@ echo "Rounds started: $(grep -c 'Round started' logs/overnight_*.out)"
 echo "Epochs logged:  $(grep -c '^epoch' logs/overnight_*.out)"
 echo "--- Newest lines ---"
 tail -n 4 logs/overnight_*.out
-nvidia-smi --query-gpu=utilization.gpu,memory.used --format=csv
+echo "--- GPU right now ---"
+nvidia-smi | grep -m1 "MiB / "   # memory in use on your GPU slice
+nvidia-smi | grep python || echo "No program on the GPU right now (normal for a few seconds between rounds)"
 ```
 
-**What you should see (in the morning):** the queue (empty if the job finished, or showing `overnight` if it is still running), the number of rounds started, the number of epochs logged, the newest lines of the log, and the GPU utilisation and memory. Rounds and epochs that keep growing mean the job ran and kept the GPU busy.
+**What you should see (in the morning):** the queue (empty if the job finished, or showing `overnight` if it is still running), the number of rounds started, the number of epochs logged, the newest lines of the log, and the GPU right now: the memory in use on your slice and the `python` training program using it (for a few seconds between rounds it can show no program, which is normal). Rounds and epochs that keep growing mean the job ran and kept the GPU busy.
 
 ## What happens to my job if I close the terminal?
 | How the job was started | After you close the terminal or lose the connection |
